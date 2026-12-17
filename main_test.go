@@ -110,3 +110,40 @@ func TestGitHubIssueList(t *testing.T) {
 		t.Fatalf("issues %v, error %v", issues, err)
 	}
 }
+
+func TestGitHubRepeatedIssueAcrossPages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/test/atlas/issues" {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Link", `</repos/test/atlas/issues?page=2>; rel="next"`)
+			fmt.Fprint(w, `[{"id":101,"number":1,"title":"Install"},{"id":102,"number":2,"title":"Build"}]`)
+		case "2":
+			fmt.Fprint(w, `[{"id":102,"number":2,"title":"Build"}]`)
+		default:
+			t.Errorf("unexpected page: %s", r.URL)
+			fmt.Fprint(w, `[]`)
+		}
+	}))
+	defer server.Close()
+
+	source, err := newRemote("https://github.com/test/atlas", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.api = server.URL + "/repos/test/atlas"
+	report := audit(context.Background(), remoteWithRefs{source, nil}, demoRepo{}, auditOptions{})
+	issues := report.Coverage["issue"]
+	if report.Complete || issues.Unverified != 1 || issues.Missing != 0 {
+		t.Fatalf("expected incomplete issue inventory without missing issues: %+v", report)
+	}
+	for _, finding := range report.Findings {
+		if finding.Kind == "issue" && finding.Status == "unverified" && strings.Contains(finding.Detail, "page 2: missing or repeated item ID") {
+			return
+		}
+	}
+	t.Fatalf("expected repeated ID on page 2: %+v", report.Findings)
+}
